@@ -1,0 +1,484 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+<title>Flip Tide</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Press+Start+2P&display=swap" rel="stylesheet">
+<style>
+  :root { --ink:#e8e4d8; }
+  * { margin:0; padding:0; box-sizing:border-box; }
+  html, body { height:100%; background:#0a0e1a; overflow:hidden; touch-action:none;
+    -webkit-user-select:none; user-select:none; }
+  #wrap { position:fixed; inset:0; display:flex; align-items:center; justify-content:center; }
+  #stage { position:relative; }
+  canvas { display:block; image-rendering:pixelated; image-rendering:crisp-edges; }
+  .hud, .screen { position:absolute; inset:0; font-family:'Press Start 2P', monospace;
+    color:var(--ink); pointer-events:none; }
+  .hud { padding:10px 12px; }
+  #score { font-size:14px; text-shadow:2px 2px 0 #0a0e1a; }
+  #combo { font-size:9px; margin-top:6px; color:#ffd86b; text-shadow:2px 2px 0 #0a0e1a;
+    opacity:0; transition:opacity .15s; }
+  #hearts { position:absolute; top:10px; right:12px; font-size:13px; letter-spacing:2px;
+    text-shadow:2px 2px 0 #0a0e1a; }
+  #jam { position:absolute; left:0; right:0; bottom:26%; text-align:center; font-size:12px;
+    color:#ff6a5a; text-shadow:2px 2px 0 #0a0e1a; animation:blink .35s steps(2) infinite; }
+  #judge { position:absolute; left:0; right:0; top:30%; text-align:center; font-size:12px;
+    text-shadow:2px 2px 0 #0a0e1a; opacity:0; }
+  .screen { display:flex; flex-direction:column; align-items:center; justify-content:center;
+    text-align:center; background:rgba(10,14,26,.55); }
+  .screen h1 { font-size:26px; line-height:1.4; color:#ffd86b;
+    text-shadow:3px 3px 0 #7a3045, 6px 6px 0 #0a0e1a; }
+  .screen .sub { font-size:8px; line-height:2; margin-top:14px; max-width:240px; }
+  .screen .go { font-size:10px; margin-top:24px; animation:blink 1.1s steps(2) infinite; }
+  .screen .stat { font-size:10px; line-height:2; margin-top:16px; }
+  .screen .pun { font-size:11px; color:#9be8a0; margin-top:10px; }
+  @keyframes blink { 50% { opacity:0; } }
+  .hidden { display:none !important; }
+  @media (prefers-reduced-motion: reduce) { .screen .go, #jam { animation:none; } }
+</style>
+</head>
+<body>
+<div id="wrap"><div id="stage">
+  <canvas id="game" width="270" height="480"></canvas>
+  <div class="hud">
+    <div id="score">0</div>
+    <div id="combo"></div>
+    <div id="hearts"></div>
+    <div id="jam" class="hidden">FLIPPER JAM!<br><span id="hintWhack">TAP TO WHACK</span> x<span id="jamN">3</span></div>
+    <div id="judge"></div>
+  </div>
+  <div class="screen" id="title">
+    <h1>FLIP<br>TIDE</h1>
+    <div class="sub">RUN THE LONGLINES.<br>THE FLIPPER ARM FLIPS BASKETS<br>ON YOUR LINE AUTOMATICALLY.<br><br>
+      <span id="hintSteer">TAP SIDES / SWIPE TO STEER</span><br>DODGE DERELICT GEAR<br><br>
+      <span style="color:#ff6a5a">WHEN THE FLIPPER JAMS,<br><span id="hintJam">TAP FAST TO WHACK IT LOOSE</span></span></div>
+    <div class="go" id="startGo">TAP TO START</div>
+  </div>
+  <div class="screen hidden" id="over">
+    <h1 style="font-size:18px">AW, SHUCKS!</h1>
+    <div class="pun" id="pun"></div>
+    <div class="stat" id="finalstat"></div>
+    <div class="go" id="againGo">TAP TO RUN IT AGAIN</div>
+  </div>
+</div></div>
+
+<script>
+'use strict';
+
+/* ============================================================
+   FLIP TIDE: LONGLINE RUN — tune everything here
+   ============================================================ */
+const CONFIG = {
+  startSpeed: 95,       // px/sec world scroll
+  maxSpeed: 250,
+  speedRamp: 1.6,       // speed gained per row spawned
+  startGap: 150,        // px scrolled between spawn rows
+  minGap: 80,
+  gapRamp: 0.9,         // gap lost per row
+  hearts: 3,
+  scoreFlip: 100,
+  scoreGold: 500,
+  maxCombo: 5,          // multiplier cap (combo/3 + 1)
+  goldChance: 0.07,
+  doubleObstacleAt: 900,   // score before 2-obstacle rows appear
+  jamMinSec: 16, jamMaxSec: 28,  // time between flipper jams
+  jamTaps: 3,           // whacks to clear a jam
+  firstJamSec: 14,
+  invincSec: 1.2,       // mercy window after a hit
+  steerSnap: 11,        // lane-change responsiveness
+};
+
+/* ---------- canvas & scaling ---------- */
+const W = 270, H = 480;
+const LANES = [55, 135, 215];
+const BOAT_Y = 372;            // flipper contact line
+const cv = document.getElementById('game');
+const cx = cv.getContext('2d');
+function fit() {
+  const s = Math.min(innerWidth / W, innerHeight / H);
+  cv.style.width = Math.floor(W * s) + 'px';
+  cv.style.height = Math.floor(H * s) + 'px';
+}
+addEventListener('resize', fit); fit();
+
+/* ---------- water palettes: dawn → day → sunset → night ---------- */
+const PHASES = [
+  { water:'#27496d', wave:'#3a6b94', glint:'#fe9677' },
+  { water:'#2f6690', wave:'#4d8ab5', glint:'#bfe3f5' },
+  { water:'#33395f', wave:'#5a4a7a', glint:'#e9637b' },
+  { water:'#0e1830', wave:'#1f3252', glint:'#9bb8df' },
+];
+const PHASE_SEC = 40;
+
+/* ---------- state ---------- */
+let mode = 'title';                    // title | play | over
+let items = [], parts = [], pops = [];
+let score = 0, best = 0, combo = 0, hearts = 0, misses = 0, flips = 0;
+let speed = CONFIG.startSpeed, gap = CONFIG.startGap, distAcc = 0, scroll = 0;
+let elapsed = 0, shake = 0, invinc = 0;
+let lane = 1, boatX = LANES[1];
+let jammed = false, jamTaps = 0, jamTimer = CONFIG.firstJamSec, jamWobble = 0;
+let audio = null;
+
+const $ = id => document.getElementById(id);
+const scoreEl=$('score'), comboEl=$('combo'), heartsEl=$('hearts'),
+      jamEl=$('jam'), jamNEl=$('jamN'), judgeEl=$('judge'),
+      titleEl=$('title'), overEl=$('over');
+
+/* match the on-screen prompts to the input device (keyboard/mouse vs touch) */
+(function applyInputHints() {
+  const keys = matchMedia('(hover: hover) and (pointer: fine)').matches;
+  if (!keys) return;                       // touch device: keep the default tap/swipe copy
+  const set = (id, txt) => { const el = $(id); if (el) el.textContent = txt; };
+  set('hintSteer', 'ARROW KEYS / A,D TO STEER');
+  set('hintJam',   'MASH SPACE TO WHACK IT LOOSE');
+  set('hintWhack', 'SPACE TO WHACK');
+  set('startGo',   'PRESS SPACE TO START');
+  set('againGo',   'PRESS SPACE TO RUN IT AGAIN');
+})();
+
+function reset() {
+  items = []; parts = []; pops = [];
+  score = 0; combo = 0; hearts = CONFIG.hearts; misses = 0; flips = 0;
+  speed = CONFIG.startSpeed; gap = CONFIG.startGap; distAcc = 0; scroll = 0;
+  elapsed = 0; shake = 0; invinc = 0;
+  lane = 1; boatX = LANES[1];
+  jammed = false; jamTimer = CONFIG.firstJamSec;
+  jamEl.classList.add('hidden');
+  hud();
+}
+
+const mult = () => Math.min(1 + Math.floor(combo / 3), CONFIG.maxCombo);
+function hud() {
+  scoreEl.textContent = score;
+  heartsEl.textContent = '\u2665'.repeat(hearts) + '\u2661'.repeat(Math.max(0, CONFIG.hearts - hearts));
+  if (combo >= 3) { comboEl.textContent = 'COMBO x' + mult(); comboEl.style.opacity = 1; }
+  else comboEl.style.opacity = 0;
+}
+
+/* ---------- tiny synth ---------- */
+function bootAudio() {
+  if (audio) return;
+  try { audio = new (window.AudioContext || window.webkitAudioContext)(); } catch (e) { audio = null; }
+}
+function blip(freq, dur, type, vol, slide) {
+  if (!audio) return;
+  const t = audio.currentTime, o = audio.createOscillator(), g = audio.createGain();
+  o.type = type || 'square'; o.frequency.setValueAtTime(freq, t);
+  if (slide) o.frequency.exponentialRampToValueAtTime(slide, t + dur);
+  g.gain.setValueAtTime(vol || .12, t);
+  g.gain.exponentialRampToValueAtTime(.0001, t + dur);
+  o.connect(g); g.connect(audio.destination); o.start(t); o.stop(t + dur);
+}
+const sfx = {
+  flip:  () => blip(560, .08, 'square', .09, 820),
+  hot:   () => { blip(660,.06,'square',.09); setTimeout(()=>blip(990,.08,'square',.09),60); },
+  gold:  () => { blip(784,.08,'triangle',.13); setTimeout(()=>blip(1175,.12,'triangle',.13),80); },
+  miss:  () => blip(220, .18, 'sawtooth', .09, 130),
+  hit:   () => blip(110, .25, 'square', .15, 60),
+  jam:   () => { blip(300,.12,'sawtooth',.13,180); setTimeout(()=>blip(240,.16,'sawtooth',.13,140),120); },
+  whack: () => blip(190, .07, 'square', .14, 90),
+  clear: () => { blip(520,.07,'square',.11); setTimeout(()=>blip(780,.1,'square',.11),70); },
+  over:  () => { blip(330,.15,'square',.1,250); setTimeout(()=>blip(220,.3,'square',.1,110),160); },
+};
+
+/* ---------- spawning ---------- */
+const OBSTACLES = ['pot', 'piling', 'log'];
+function spawnRow() {
+  const lanes = [0, 1, 2];
+  const pick = () => lanes.splice(Math.floor(Math.random() * lanes.length), 1)[0];
+  const r = Math.random();
+  const add = (kind, ln) => items.push({ kind, lane: ln, y: -30, flip: 0, hit: false,
+                                         missed: false, bob: Math.random() * 6.28 });
+  const basketKind = () => Math.random() < CONFIG.goldChance ? 'gold' : 'basket';
+  const obKind = () => OBSTACLES[Math.floor(Math.random() * OBSTACLES.length)];
+
+  if (r < .52) {                                   // basket row (sometimes a pair)
+    add(basketKind(), pick());
+    if (Math.random() < .3) add('basket', pick());
+  } else if (r < .82) {                            // obstacle row (max 2: always a way through)
+    add(obKind(), pick());
+    if (score >= CONFIG.doubleObstacleAt && Math.random() < .5) add(obKind(), pick());
+  } else {                                         // mixed: bait next to a hazard
+    add(basketKind(), pick());
+    add(obKind(), pick());
+  }
+  speed = Math.min(CONFIG.maxSpeed, speed + CONFIG.speedRamp);
+  gap = Math.max(CONFIG.minGap, gap - CONFIG.gapRamp);
+}
+
+/* ---------- feedback ---------- */
+function judge(text, color) {
+  judgeEl.textContent = text; judgeEl.style.color = color; judgeEl.style.opacity = 1;
+  clearTimeout(judge._t);
+  judge._t = setTimeout(() => judgeEl.style.opacity = 0, 520);
+}
+function splash(x, y, color, n) {
+  for (let i = 0; i < n; i++) parts.push({
+    x, y, vx: (Math.random() - .5) * 90, vy: -(20 + Math.random() * 80),
+    life: .45 + Math.random() * .35, c: color });
+}
+function popText(x, y, text, color) { pops.push({ x, y, text, color, life: .8 }); }
+
+/* ---------- jams ---------- */
+function startJam() {
+  jammed = true; jamTaps = CONFIG.jamTaps;
+  jamNEl.textContent = jamTaps;
+  jamEl.classList.remove('hidden');
+  shake = 5; sfx.jam();
+}
+function whack() {
+  jamTaps--; jamNEl.textContent = jamTaps;
+  jamWobble = 1; shake = 3; sfx.whack();
+  splash(boatX + 16, BOAT_Y, '#caa56a', 4);
+  if (jamTaps <= 0) {
+    jammed = false;
+    jamEl.classList.add('hidden');
+    jamTimer = CONFIG.jamMinSec + Math.random() * (CONFIG.jamMaxSec - CONFIG.jamMinSec);
+    judge('CLEARED!', '#9be8a0'); sfx.clear();
+  }
+}
+
+/* ---------- input ---------- */
+function steer(dir) {
+  if (mode !== 'play') return;
+  lane = Math.max(0, Math.min(2, lane + dir));
+}
+function primaryTap(xFrac) {
+  bootAudio();
+  if (mode === 'title') { reset(); mode = 'play'; titleEl.classList.add('hidden'); return; }
+  if (mode === 'over')  { reset(); mode = 'play'; overEl.classList.add('hidden'); return; }
+  if (jammed) { whack(); return; }      // taps whack the flipper while jammed
+  steer(xFrac < .5 ? -1 : 1);           // otherwise taps steer (left/right half)
+}
+let pStart = null;
+const stage = cv.parentElement;
+stage.addEventListener('pointerdown', e => { e.preventDefault(); pStart = { x: e.clientX, y: e.clientY }; });
+stage.addEventListener('pointerup', e => {
+  e.preventDefault();
+  if (!pStart) return;
+  const dx = e.clientX - pStart.x;
+  if (Math.abs(dx) > 24) {              // swipe always steers, even mid-jam
+    bootAudio();
+    if (mode === 'play') steer(dx < 0 ? -1 : 1);
+    else primaryTap(.5);
+  } else {
+    const r = stage.getBoundingClientRect();
+    primaryTap((e.clientX - r.left) / r.width);
+  }
+  pStart = null;
+});
+/* keyboard (desktop): arrows / A,D steer the boat between lines;
+   space or enter starts, restarts, and whacks a jammed flipper. */
+addEventListener('keydown', e => {
+  const k = e.code;
+  const left  = k === 'ArrowLeft'  || k === 'KeyA';
+  const right = k === 'ArrowRight' || k === 'KeyD';
+  const act   = k === 'Space'      || k === 'Enter';
+  if (!left && !right && !act) return;
+  e.preventDefault();                       // stop space/arrows scrolling the page
+  bootAudio();
+  if (e.repeat) return;                      // one keypress = one discrete action
+  if (mode !== 'play') { primaryTap(.5); return; }   // start / run it again
+  if (jammed && act) { whack(); return; }    // mash to clear the jam
+  if (left)  steer(-1);                      // arrows still steer mid-jam (like swiping)
+  else if (right) steer(1);
+});
+
+/* ---------- game over ---------- */
+const PUNS = ['SHELL SHOCKED.', 'THE FOULING WON.', 'A RAW DEAL.', 'CLAMMED UP OUT THERE.', 'THE BAY ABIDES.'];
+function gameOver() {
+  mode = 'over';
+  best = Math.max(best, score);
+  $('pun').textContent = PUNS[Math.floor(Math.random() * PUNS.length)];
+  $('finalstat').innerHTML = 'HARVEST: ' + score + ' (' + flips + ' FLIPS)<br>BEST: ' + best;
+  overEl.classList.remove('hidden');
+  sfx.over();
+}
+
+/* ---------- update ---------- */
+function update(dt) {
+  elapsed += dt;
+  jamWobble = Math.max(0, jamWobble - dt * 6);
+  shake = Math.max(0, shake - dt * 22);
+
+  if (mode !== 'play') { stepFX(dt); return; }
+
+  invinc = Math.max(0, invinc - dt);
+  boatX += (LANES[lane] - boatX) * Math.min(1, dt * CONFIG.steerSnap);
+
+  if (!jammed) { jamTimer -= dt; if (jamTimer <= 0) startJam(); }
+
+  const d = speed * dt;
+  scroll += d; distAcc += d;
+  if (distAcc >= gap) { distAcc = 0; spawnRow(); }
+
+  for (const it of items) {
+    it.y += d; it.bob += dt * 3;
+    if (it.flip > 0 && it.flip < 1) it.flip = Math.min(1, it.flip + dt * 4);
+    const onLane = Math.abs(boatX - LANES[it.lane]) < 26;
+    const inBand = it.y > BOAT_Y - 16 && it.y < BOAT_Y + 14;
+
+    if ((it.kind === 'basket' || it.kind === 'gold')) {
+      if (!it.flip && !it.missed && inBand && onLane && !jammed) {  // auto-flip
+        it.flip = .01; flips++;
+        let pts, label, col;
+        if (it.kind === 'gold') { pts = CONFIG.scoreGold; label = 'SPAT! +' + pts; col = '#ffd86b'; sfx.gold(); }
+        else { pts = CONFIG.scoreFlip * mult(); label = 'FLIP! +' + pts; col = '#9be8a0';
+               mult() >= 3 ? sfx.hot() : sfx.flip(); }
+        combo++; score += pts;
+        splash(LANES[it.lane], it.y, '#bfe3f5', 12);
+        splash(LANES[it.lane], it.y - 3, '#6a9c5a', 5);
+        popText(LANES[it.lane], it.y - 18, label, col);
+        hud();
+      } else if (!it.flip && !it.missed && it.y > BOAT_Y + 16) {    // sailed past it
+        it.missed = true; misses++;
+        if (combo > 0) { combo = 0; hud(); }
+        judge(jammed ? 'JAMMED!' : 'MISSED', '#bfe3f5');
+        sfx.miss();
+      }
+    } else if (!it.hit && inBand && onLane && invinc <= 0) {        // obstacle strike
+      it.hit = true; hearts--; combo = 0; invinc = CONFIG.invincSec; shake = 8;
+      splash(LANES[it.lane], it.y, '#8a5a3a', 14);
+      popText(LANES[it.lane], it.y - 18, 'CRUNCH!', '#e06a5a');
+      judge('GEAR STRIKE!', '#e06a5a');
+      sfx.hit(); hud();
+      if (hearts <= 0) { gameOver(); return; }
+    }
+  }
+  items = items.filter(it => it.y < H + 30);
+  stepFX(dt);
+}
+function stepFX(dt) {
+  for (const p of parts) { p.x += p.vx * dt; p.y += p.vy * dt; p.vy += 240 * dt; p.life -= dt; }
+  parts = parts.filter(p => p.life > 0);
+  for (const p of pops) { p.y -= 26 * dt; p.life -= dt; }
+  pops = pops.filter(p => p.life > 0);
+}
+
+/* ---------- drawing ---------- */
+function px(x, y, w, h, c) { cx.fillStyle = c; cx.fillRect(x | 0, y | 0, w, h); }
+
+function phase() {
+  const t = (elapsed / PHASE_SEC) % PHASES.length;
+  return PHASES[Math.floor(t)] || PHASES[0];
+}
+
+function drawWater(ph) {
+  px(0, 0, W, H, ph.water);
+  // dithered chop drifting downstream
+  const off = scroll % 24;
+  for (let y = -24; y < H; y += 12)
+    for (let x = 0; x < W; x += 24)
+      px(x + ((y / 12 | 0) % 2) * 12, y + off, 10, 2, ph.wave);
+  // sun glints
+  const g = (scroll * .6) % 90;
+  for (let i = 0; i < 5; i++) px((i * 67 + 22) % W, (i * 113 + g) % H, 3, 2, ph.glint);
+}
+
+function drawLines() {
+  for (const lx of LANES) {
+    px(lx - 1, 0, 2, H, '#caa56a');
+    // floats clipped to the line, scrolling
+    const off = scroll % 64;
+    for (let y = -64; y < H; y += 64) {
+      px(lx - 3, y + off, 6, 5, '#e06a5a');
+      px(lx - 1, y + off - 2, 2, 2, '#caa56a');
+    }
+  }
+}
+
+function drawItem(it) {
+  const x = LANES[it.lane], bob = Math.sin(it.bob) * 1.2, y = it.y + bob;
+  if (it.kind === 'basket' || it.kind === 'gold') {
+    let hh = 14;
+    if (it.flip > 0 && it.flip < 1) hh = Math.max(2, Math.abs(Math.cos(it.flip * Math.PI)) * 14);
+    const top = y - hh / 2;
+    const body = it.kind === 'gold' ? '#caa53a' : '#2a2a32';
+    const mesh = it.kind === 'gold' ? '#ffd86b' : '#4a4a55';
+    px(x - 10, top, 20, hh, body);
+    for (let mx = -8; mx <= 7; mx += 4) px(x + mx, top + 1, 2, hh - 2, mesh);
+    if (hh > 7) { px(x - 6, top + 3, 5, 4, '#b8b2a0'); px(x + 2, top + 4, 5, 4, '#9a948a'); }
+    if (!it.flip) {            // fouling builds as the basket rides down
+      const f = Math.min(1, it.y / BOAT_Y);
+      if (f > .3) px(x - 10, top - 2, 6, 3, '#5a8c4a');
+      if (f > .6) { px(x + 5, top - 2, 5, 3, '#5a8c4a'); px(x - 10, top + hh - 1, 20, 2, '#4a7a3a'); }
+    }
+    if (it.missed) px(x - 10, top - 2, 20, hh + 4, 'rgba(74,122,58,.5)');
+    if (it.flip >= 1) px(x - 10, top, 20, 2, '#bfe3f5');
+  } else if (it.kind === 'pot') {
+    px(x - 9, y - 8, 18, 16, '#6a4a32'); px(x - 9, y - 8, 18, 3, '#8a5a3a');
+    px(x - 5, y - 3, 4, 4, '#3a2a1c'); px(x + 2, y - 3, 4, 4, '#3a2a1c');
+    px(x - 2, y - 12, 4, 4, '#4a6a4a');
+  } else if (it.kind === 'piling') {
+    px(x - 6, y - 10, 12, 20, '#5a4632'); px(x - 6, y - 10, 12, 3, '#7a6248');
+    px(x - 4, y - 16, 8, 6, '#e8e4d8'); px(x - 2, y - 14, 4, 2, '#e06a5a');  // sign
+  } else if (it.kind === 'log') {
+    px(x - 13, y - 4, 26, 8, '#4a3a28'); px(x - 13, y - 4, 26, 2, '#5e4a34');
+    px(x - 13, y - 3, 3, 6, '#6e5a40'); px(x + 10, y - 3, 3, 6, '#6e5a40');
+    px(x - 3, y - 7, 5, 3, '#4a6a4a');
+  }
+}
+
+function drawBoat(ph) {
+  const bob = Math.sin(elapsed * 2.4) * 1.2;
+  const x = boatX, y = BOAT_Y + bob;
+  const flash = invinc > 0 && Math.floor(invinc * 12) % 2 === 0;
+  // wake
+  parts.length < 220 && parts.push({ x: x - 5 + Math.random() * 10, y: y + 18,
+    vx: (Math.random() - .5) * 10, vy: 40, life: .4, c: ph.wave });
+  if (flash) cx.globalAlpha = .45;
+  // hull (top-down)
+  px(x - 8, y - 16, 16, 30, '#e8e4d8');
+  px(x - 8, y + 10, 16, 4, '#b8b2a0');
+  px(x - 5, y - 21, 10, 6, '#e8e4d8');          // bow
+  px(x - 6, y - 12, 12, 8, '#caa56a');           // deck / culling table
+  px(x - 3, y + 1, 6, 6, '#3a5a8c');             // farmer (slicks)
+  px(x - 2, y - 1, 4, 3, '#e06a5a');             // cap
+  px(x - 2, y + 14, 4, 4, '#2a2a32');            // outboard
+  // flipper arm, starboard side
+  const wob = jamWobble * Math.sin(elapsed * 50) * 3;
+  const armC = jammed ? '#ff6a5a' : '#9aa2ad';
+  px(x + 8, y - 6 + wob, 12, 3, armC);
+  px(x + 18, y - 9 + wob, 4, 9, jammed ? '#c44a3a' : '#6e7680');   // end effector
+  if (jammed) px(x + 17, y - 13 + wob, 6, 3, '#ffd86b');           // warning blink
+  cx.globalAlpha = 1;
+}
+
+function drawFX() {
+  for (const p of parts) px(p.x, p.y, 2, 2, p.c);
+  cx.font = '7px "Press Start 2P", monospace';
+  cx.textAlign = 'center';
+  for (const p of pops) {
+    cx.globalAlpha = Math.min(1, p.life * 2);
+    cx.fillStyle = '#0a0e1a'; cx.fillText(p.text, p.x + 1, p.y + 1);
+    cx.fillStyle = p.color;   cx.fillText(p.text, p.x, p.y);
+    cx.globalAlpha = 1;
+  }
+}
+
+/* ---------- main loop ---------- */
+let last = performance.now();
+function frame(now) {
+  if (typeof now !== 'number' || !Number.isFinite(now)) now = performance.now();
+  let dt = (now - last) / 1000; last = now;
+  if (!(dt >= 0)) dt = 0;              // NaN / clock-skew guard
+  dt = Math.min(.05, dt);
+  update(dt);
+  cx.save();
+  if (shake > 0) cx.translate((Math.random() - .5) * shake, (Math.random() - .5) * shake);
+  const ph = phase();
+  drawWater(ph);
+  drawLines();
+  for (const it of items) drawItem(it);
+  drawBoat(ph);
+  drawFX();
+  cx.restore();
+  requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>
