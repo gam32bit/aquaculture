@@ -73,7 +73,7 @@ const CONFIG = {
   scoreGold: 500,
   goldChance: 0.06,
   maxCombo: 12,         // multiplier cap (combo/3 + 1)
-  jackpotEvery: 12,     // streak length between jackpot fanfares
+  jackpotEvery: 12,     // flips in a streak between flipping-streak fanfares
   steerSnap: 13,        // lane-change responsiveness
 };
 
@@ -93,11 +93,11 @@ addEventListener('resize', fit); fit();
    (lanes sit at -1, 0, +1), z is depth (0 = at the boat / near plane,
    larger = further toward the horizon). Everything funnels to a single
    vanishing point at (W/2, HORIZON). */
-const HORIZON = 150;          // screen-y of the vanishing point
+const HORIZON = 188;          // screen-y of the vanishing point
 const GROUND  = 454;          // screen-y of the near plane (z = 0)
 const CAM     = 4.2;          // camera distance — smaller = punchier depth
 const ZFAR    = 34;           // spawn depth
-const Z_FLIP  = 0.95;         // depth at which a basket meets the flipper
+const Z_FLIP  = 0.4;          // depth at which a basket meets the flipper (low → flip lands right at the arm)
 const LANE_SPREAD = 80;       // near-plane half-spread (lanes land at 55/135/215)
 const SIDE = 0.34;            // baskets sit this far to starboard of lane centre
 function project(laneOff, z) {
@@ -123,7 +123,7 @@ let mode = 'title';                    // title | play
 let items = [], parts = [], pops = [];
 let score = 0, best = 0, combo = 0, flips = 0, misses = 0;
 let speed = CONFIG.startSpeed, distAcc = 0;
-let elapsed = 0, shake = 0, flash = 0, flashCol = '#ffd86b';
+let elapsed = 0, shake = 0;
 let lane = 1, boatOff = 0;
 let stringLeft = 0, restLeft = 2, curLane = 1;
 let floatScroll = 0, waveScroll = 0, flipperSwing = 0;
@@ -149,7 +149,7 @@ function reset() {
   items = []; parts = []; pops = [];
   score = 0; combo = 0; flips = 0; misses = 0;
   speed = CONFIG.startSpeed; distAcc = 0;
-  elapsed = 0; shake = 0; flash = 0;
+  elapsed = 0; shake = 0;
   lane = 1; boatOff = 0;
   stringLeft = 0; restLeft = 2; curLane = 1;
   flipperSwing = 0;
@@ -188,7 +188,7 @@ function flipSound(streak) {
 const sfx = {
   gold:  () => { blip(784,.08,'triangle',.13); setTimeout(()=>blip(1175,.12,'triangle',.13),80); },
   miss:  () => blip(220, .2, 'sawtooth', .09, 130),
-  jackpot: () => [523,659,784,1047,1319].forEach((f,i)=>setTimeout(()=>blip(f,.13,'triangle',.13),i*60)),
+  fanfare: () => [523,659,784,1047,1319].forEach((f,i)=>setTimeout(()=>blip(f,.13,'triangle',.13),i*60)),
   start: () => { blip(523,.07,'square',.1); setTimeout(()=>blip(784,.1,'square',.1),70); },
 };
 
@@ -239,24 +239,24 @@ function doFlip(it) {
   score += pts;
   if (score > best) { best = score; saveBest(); }
   const p = project((it.lane - 1) + SIDE, Math.max(Z_FLIP, it.z));
+  it.fx = p.sx; it.fy = p.sy; it.fs = p.scale;     // freeze where the toss plays out
   const col = it.gold ? '#ffd86b' : (m >= 4 ? '#ff9e3d' : '#9be8a0');
   splash(p.sx, p.sy, '#bfe3f5', 8 + Math.min(14, combo));
   splash(p.sx, p.sy - 4, it.gold ? '#ffd86b' : '#caa56a', 4 + Math.min(8, combo));
-  popText(p.sx, p.sy - 14, (it.gold ? 'SPAT +' : '+') + pts, col, 8 + Math.min(11, combo * 0.5));
+  popText(p.sx, p.sy - 34 * p.scale - 22, '+' + pts, col, 8 + Math.min(11, combo * 0.5)); // above the flip arc
   flipperSwing = 1;
-  flash = Math.min(.22, 0.05 + combo * 0.015); flashCol = col;
   shake = Math.max(shake, Math.min(4, combo * 0.2));
   it.gold ? sfx.gold() : flipSound(combo);
-  if (combo > 0 && combo % CONFIG.jackpotEvery === 0) jackpot();
+  if (combo > 0 && combo % CONFIG.jackpotEvery === 0) flippingStreak();
   hud();
 }
-function jackpot() {
-  flash = 0.4; flashCol = '#ffd86b';
+function flippingStreak() {
   shake = Math.max(shake, 6);
-  judge('JACKPOT x' + mult(), '#ffd86b');
-  popText(W / 2, H * 0.42, 'JACKPOT!', '#ffd86b', 18);
+  judge('FLIPPING STREAK x' + mult(), '#ffd86b');
+  popText(W / 2, H * 0.40, 'FLIPPING', '#ffd86b', 18);
+  popText(W / 2, H * 0.40 + 22, 'STREAK!', '#ffd86b', 18);
   splash(W / 2, H * 0.45, '#ffd86b', 22);
-  sfx.jackpot();
+  sfx.fanfare();
 }
 function doMiss(it) {
   it.missed = true; misses++;
@@ -309,7 +309,6 @@ addEventListener('keydown', e => {
 function update(dt) {
   elapsed += dt;
   shake = Math.max(0, shake - dt * 22);
-  flash = Math.max(0, flash - dt * 2.2);
   flipperSwing = Math.max(0, flipperSwing - dt * 3.5);
 
   if (mode !== 'play') { stepFX(dt); return; }
@@ -323,13 +322,13 @@ function update(dt) {
 
   for (const it of items) {
     it.z -= dz;
-    if (it.flip > 0 && it.flip < 1) it.flip = Math.min(1, it.flip + dt * 4.5);
+    if (it.flip > 0 && it.flip < 1) it.flip = Math.min(1, it.flip + dt * 3.0);
     if (!it.done && it.z <= Z_FLIP) {            // reached the flipper line
       it.done = true;
       if (Math.abs(boatOff - (it.lane - 1)) < 0.5) doFlip(it); else doMiss(it);
     }
   }
-  items = items.filter(it => it.z > -1.2);
+  items = items.filter(it => it.flip > 0 ? it.flip < 1 : it.z > -1.2);   // keep a catch until its toss finishes
   stepFX(dt);
 }
 function stepFX(dt) {
@@ -380,39 +379,60 @@ function drawTracks(ph) {
 }
 
 function drawBasket(it) {
+  if (it.flip > 0) { drawFlip(it); return; }          // caught — play the tumble instead
   const p = project((it.lane - 1) + SIDE, it.z);
   if (p.scale <= 0.02) return;
-  const s = p.scale;
-  let w = 22 * s, h = 16 * s, lift = 0, glow = 0;
-  if (it.flip > 0) { h *= Math.max(.15, Math.abs(Math.cos(it.flip * Math.PI))); lift = -8 * s * it.flip; glow = 1 - it.flip; }
-  const x = p.sx, y = p.sy + lift;
+  const s = p.scale, w = 28 * s, h = 20 * s, x = p.sx, y = p.sy;
   const body = it.gold ? '#caa53a' : '#3a3a44';
   const mesh = it.gold ? '#ffd86b' : '#565663';
   R(x - w / 2, y - h, w, h, body);
   if (w > 9) for (let mx = -w / 2 + 3; mx < w / 2 - 2; mx += Math.max(3, 4 * s)) R(x + mx, y - h + 1, Math.max(1, 1.4 * s), h - 2, mesh);
   R(x - w / 2, y - h, w, Math.max(1, 2 * s), it.gold ? '#fff0b0' : '#6e6e7e');   // rim
   if (it.missed) { cx.globalAlpha = .5; R(x - w / 2, y - h, w, h, '#4a7a3a'); cx.globalAlpha = 1; }
-  if (glow > 0) { cx.globalAlpha = glow; R(x - w / 2, y - h - 3 * s, w, Math.max(1, 2 * s), '#ffffff'); cx.globalAlpha = 1; }
+}
+
+/* The flipper caught it: the basket kicks up, tips over its top edge (height
+   squashes to an edge-on sliver, then shows its underside) and lands flipped,
+   spilling the catch. Plays at the screen position frozen on contact. */
+function drawFlip(it) {
+  const s = it.fs, f = it.flip, w = 28 * s;
+  const face = Math.cos(f * Math.PI);             // +1 face up → 0 edge-on → -1 underside
+  const h = 20 * s * Math.max(0.12, Math.abs(face));
+  const x = it.fx, y = it.fy - Math.sin(f * Math.PI) * 34 * s;   // up-and-over arc
+  const under = face < 0;
+  cx.save();
+  cx.translate(x, y - h / 2);
+  cx.rotate(f * 0.5);                             // knocked toward starboard
+  cx.fillStyle = under ? (it.gold ? '#9c7d28' : '#2a2a32') : (it.gold ? '#caa53a' : '#3a3a44');
+  cx.fillRect(-w / 2, -h / 2, w, h);
+  if (!under && w > 9) {                          // mesh slats while the face is showing
+    cx.fillStyle = it.gold ? '#ffd86b' : '#565663';
+    for (let mx = -w / 2 + 3; mx < w / 2 - 2; mx += Math.max(3, 4 * s)) cx.fillRect(mx, -h / 2 + 1, Math.max(1, 1.4 * s), h - 2);
+  }
+  cx.fillStyle = it.gold ? '#fff0b0' : '#6e6e7e';
+  cx.fillRect(-w / 2, under ? h / 2 - 2 * s : -h / 2, w, Math.max(1, 2 * s));   // rim catches light
+  cx.restore();
 }
 
 function drawBoat(ph) {
+  const B = 1.45;                                                             // boat scale
   const bx = project(boatOff, 0).sx;
-  const by = GROUND - 8 + Math.sin(elapsed * 2.4) * 1.5;
-  if (parts.length < 240) parts.push({ x: bx - 6 + Math.random() * 12, y: by + 16,
+  const by = GROUND - 14 + Math.sin(elapsed * 2.4) * 1.5;
+  if (parts.length < 240) parts.push({ x: bx - 9 + Math.random() * 18, y: by + 16 * B,
     vx: (Math.random() - .5) * 16, vy: 60, life: .4, c: ph.wave });          // wake
   cx.fillStyle = '#e8e4d8';                                                   // hull (stern view)
   cx.beginPath();
-  cx.moveTo(bx - 15, by + 16); cx.lineTo(bx + 15, by + 16);
-  cx.lineTo(bx + 9, by - 16); cx.lineTo(bx - 9, by - 16); cx.closePath(); cx.fill();
-  R(bx - 15, by + 13, 30, 4, '#b8b2a0');                                      // transom shadow
-  R(bx - 8, by - 12, 16, 8, '#caa56a');                                       // culling table
-  R(bx - 3, by - 6, 6, 8, '#3a5a8c');                                         // farmer
-  R(bx - 2, by - 9, 4, 3, '#e06a5a');                                         // cap
-  R(bx - 3, by + 15, 6, 6, '#2a2a32');                                        // outboard
-  const reach = 13 + flipperSwing * 10, ay = by - 3 - flipperSwing * 5;       // flipper arm, starboard
-  R(bx + 8, ay, reach, 3, '#9aa2ad');
-  R(bx + 8 + reach, ay - 3, 4, 9, '#6e7680');
-  if (flipperSwing > 0.4) { cx.globalAlpha = flipperSwing; R(bx + 8 + reach - 1, ay - 6, 6, 3, '#ffd86b'); cx.globalAlpha = 1; }
+  cx.moveTo(bx - 15 * B, by + 16 * B); cx.lineTo(bx + 15 * B, by + 16 * B);
+  cx.lineTo(bx + 9 * B, by - 16 * B); cx.lineTo(bx - 9 * B, by - 16 * B); cx.closePath(); cx.fill();
+  R(bx - 15 * B, by + 13 * B, 30 * B, 4 * B, '#b8b2a0');                      // transom shadow
+  R(bx - 8 * B, by - 12 * B, 16 * B, 8 * B, '#caa56a');                       // culling table
+  R(bx - 3 * B, by - 6 * B, 6 * B, 8 * B, '#3a5a8c');                         // farmer
+  R(bx - 2 * B, by - 9 * B, 4 * B, 3 * B, '#e06a5a');                         // cap
+  R(bx - 3 * B, by + 15 * B, 6 * B, 6 * B, '#2a2a32');                        // outboard
+  const reach = (13 + flipperSwing * 10) * B, ay = by - 3 * B - flipperSwing * 5 * B; // flipper arm, starboard
+  R(bx + 8 * B, ay, reach, 3 * B, '#9aa2ad');
+  R(bx + 8 * B + reach, ay - 3 * B, 4 * B, 9 * B, '#6e7680');
+  if (flipperSwing > 0.4) { cx.globalAlpha = flipperSwing; R(bx + 8 * B + reach - 1, ay - 6 * B, 6 * B, 3 * B, '#ffd86b'); cx.globalAlpha = 1; }
 }
 
 function drawFX() {
@@ -450,10 +470,6 @@ function frame(now) {
   drawFX();
   cx.restore();
 
-  if (flash > 0) {                                            // payout flash overlay
-    cx.globalAlpha = Math.min(.5, REDUCE ? flash * 0.4 : flash);
-    cx.fillStyle = flashCol; cx.fillRect(0, 0, W, H); cx.globalAlpha = 1;
-  }
   requestAnimationFrame(frame);
 }
 requestAnimationFrame(frame);
